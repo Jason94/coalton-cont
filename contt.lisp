@@ -28,15 +28,14 @@
   (inline)
   (declare run-contT (ContT :r :m :a * (:a -> :m :r) -> :m :r))
   (define (run-contT cont final-cont)
-    (final-cont
-     (lisp (-> :a) (cont)
-       (cont-run cont))))
+    (lisp (-> :a) (cont final-cont)
+      (cont-run cont :final-cont final-cont)))
 
   (inline)
-  (declare eval-contT (ContT :a :m :a -> :m :a))
+  (declare eval-contT (Applicative :m => ContT :a :m :a -> :m :a))
   (define (eval-contT cont)
     (lisp (-> :a) (cont)
-      (cont-run cont)))
+      (cont-run cont :final-cont pure)))
 
   (define-instance (Functor (ContT :r :m))
     (inline)

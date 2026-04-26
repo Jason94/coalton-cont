@@ -154,9 +154,15 @@ a single top-level run."
                  (frame-args2 (make-array 8))
                  (frame-ptr 0)
                  ;; Result register
-                 (result nil))
+                 (result nil)
+                 ;; Final continuation
+                 (final-cont nil))
   (declare (type instruction instruction)
-           (type fixnum frame-ptr))
+           (type fixnum frame-ptr)
+           (type (or null
+                     function
+                     coalton-impl/runtime/function-entry:function-entry)
+                 final-cont))
   (labels ((push-frame (next-frame-code next-frame-arg1 next-frame-arg2)
              (multiple-value-setq (frame-codes frame-args1 frame-args2)
                (ensure-stack-capacity% frame-codes frame-args1 frame-args2
@@ -208,7 +214,10 @@ a single top-level run."
            (continue-with-result ()
              (loop
                (when (zerop frame-ptr)
-                 (return-from cont-run result))
+                 (return-from cont-run
+                   (if final-cont
+                       (call-coalton-function final-cont result)
+                       result)))
 
                (multiple-value-bind (frame-code frame-arg1 frame-arg2)
                    (pop-frame)
@@ -322,7 +331,9 @@ a single top-level run."
                                 :frame-ptr
                                 frame-ptr
                                 :result
-                                value))))))
+                                value
+                                :final-cont
+                                final-cont))))))
            (return-from cont-run
              (call-coalton-function
               (instruction-const1 instruction)
