@@ -36,6 +36,7 @@
 (defconstant +op-callcc+      4)
 (defconstant +op-invoke-cont+ 5)
 (defconstant +op-lift+        6)
+(defconstant +op-halt+        7)
 
 (defstruct instruction
   (operation (error "operation required") :type u32)
@@ -144,160 +145,186 @@ a single top-level run."
           (replace new-frame-args2 frame-args2)
           (values new-frame-codes new-frame-args1 new-frame-args2)))))
 
-(defun cont-run (cont)
-  (declare (type instruction cont))
-  (let (;; Deferred frames stack
-        (frame-codes (make-array 8 :element-type 'u32))
-        (frame-args1 (make-array 8))
-        (frame-args2 (make-array 8))
-        (frame-ptr 0)
-        ;; Instruction & Result registers
-        (instruction cont)
-        (result nil))
-    (declare (type fixnum frame-ptr)
-             (type instruction instruction))
-    (labels ((push-frame (next-frame-code next-frame-arg1 next-frame-arg2)
-               (multiple-value-setq (frame-codes frame-args1 frame-args2)
-                 (ensure-stack-capacity% frame-codes frame-args1 frame-args2
-                                         frame-ptr))
-               (setf (aref frame-codes frame-ptr) next-frame-code)
-               (setf (svref frame-args1 frame-ptr) next-frame-arg1)
-               (setf (svref frame-args2 frame-ptr) next-frame-arg2)
-               (incf frame-ptr))
-             (pop-frame ()
-               (decf frame-ptr)
-               (values (aref frame-codes frame-ptr)
-                       (svref frame-args1 frame-ptr)
-                       (svref frame-args2 frame-ptr)))
-             (capture-continuation ()
-               (let* ((size (max 8 frame-ptr))
-                      (new-frame-codes (make-array size :element-type 'u32))
-                      (new-frame-args1 (make-array size))
-                      (new-frame-args2 (make-array size)))
-                 (replace new-frame-codes frame-codes :end2 frame-ptr)
-                 (replace new-frame-args1 frame-args1 :end2 frame-ptr)
-                 (replace new-frame-args2 frame-args2 :end2 frame-ptr)
-                 (make-continuation
-                  :frame-codes new-frame-codes
-                  :frame-args1 new-frame-args1
-                  :frame-args2 new-frame-args2
-                  :frame-ptr frame-ptr)))
-             (restore-continuation (k)
-               (declare (type continuation k))
-               ;; Copy on restore so the captured continuation is multi-shot.
-               ;; Calling the same continuation twice does not mutate the saved copy.
-               (let* ((saved-ptr (continuation-frame-ptr k))
-                      (size (max 8 saved-ptr))
-                      (new-frame-codes (make-array size :element-type 'u32))
-                      (new-frame-args1 (make-array size))
-                      (new-frame-args2 (make-array size)))
-                 (replace new-frame-codes
-                          (continuation-frame-codes k)
-                          :end2 saved-ptr)
-                 (replace new-frame-args1
-                          (continuation-frame-args1 k)
-                          :end2 saved-ptr)
-                 (replace new-frame-args2
-                          (continuation-frame-args2 k)
-                          :end2 saved-ptr)
-                 (setf frame-codes new-frame-codes
-                       frame-args1 new-frame-args1
-                       frame-args2 new-frame-args2
-                       frame-ptr saved-ptr)))
-             (continue-with-result ()
-               (loop
-                 (when (zerop frame-ptr)
-                   (return-from cont-run result))
+(defun cont-run (;; Instruction register
+                 instruction
+                 &key
+                 ;; Deferred frames stack
+                 (frame-codes (make-array 8 :element-type 'u32))
+                 (frame-args1 (make-array 8))
+                 (frame-args2 (make-array 8))
+                 (frame-ptr 0)
+                 ;; Result register
+                 (result nil))
+  (declare (type instruction instruction)
+           (type fixnum frame-ptr))
+  (labels ((push-frame (next-frame-code next-frame-arg1 next-frame-arg2)
+             (multiple-value-setq (frame-codes frame-args1 frame-args2)
+               (ensure-stack-capacity% frame-codes frame-args1 frame-args2
+                                       frame-ptr))
+             (setf (aref frame-codes frame-ptr) next-frame-code)
+             (setf (svref frame-args1 frame-ptr) next-frame-arg1)
+             (setf (svref frame-args2 frame-ptr) next-frame-arg2)
+             (incf frame-ptr))
+           (pop-frame ()
+             (decf frame-ptr)
+             (values (aref frame-codes frame-ptr)
+                     (svref frame-args1 frame-ptr)
+                     (svref frame-args2 frame-ptr)))
+           (capture-continuation ()
+             (let* ((size (max 8 frame-ptr))
+                    (new-frame-codes (make-array size :element-type 'u32))
+                    (new-frame-args1 (make-array size))
+                    (new-frame-args2 (make-array size)))
+               (replace new-frame-codes frame-codes :end2 frame-ptr)
+               (replace new-frame-args1 frame-args1 :end2 frame-ptr)
+               (replace new-frame-args2 frame-args2 :end2 frame-ptr)
+               (make-continuation
+                :frame-codes new-frame-codes
+                :frame-args1 new-frame-args1
+                :frame-args2 new-frame-args2
+                :frame-ptr frame-ptr)))
+           (restore-continuation (k)
+             (declare (type continuation k))
+             ;; Copy on restore so the captured continuation is multi-shot.
+             ;; Calling the same continuation twice does not mutate the saved copy.
+             (let* ((saved-ptr (continuation-frame-ptr k))
+                    (size (max 8 saved-ptr))
+                    (new-frame-codes (make-array size :element-type 'u32))
+                    (new-frame-args1 (make-array size))
+                    (new-frame-args2 (make-array size)))
+               (replace new-frame-codes
+                        (continuation-frame-codes k)
+                        :end2 saved-ptr)
+               (replace new-frame-args1
+                        (continuation-frame-args1 k)
+                        :end2 saved-ptr)
+               (replace new-frame-args2
+                        (continuation-frame-args2 k)
+                        :end2 saved-ptr)
+               (setf frame-codes new-frame-codes
+                     frame-args1 new-frame-args1
+                     frame-args2 new-frame-args2
+                     frame-ptr saved-ptr)))
+           (continue-with-result ()
+             (loop
+               (when (zerop frame-ptr)
+                 (return-from cont-run result))
 
-                 (multiple-value-bind (frame-code frame-arg1 frame-arg2)
-                     (pop-frame)
-                   (ecase frame-code
-                     (#.+frame-map+
-                      ;; arg1 = f
-                      (setf result
-                            (call-coalton-function frame-arg1 result)))
-                     (#.+frame-lifta2-left+
-                      ;; arg1 = f
-                      ;; arg2 = cont2
-                      ;; result = a
-                      ;; Run cont2, but remember f & a
-                      (push-frame +frame-lifta2-right+
-                                  frame-arg1
-                                  result)
-                      (setf instruction (the instruction frame-arg2))
-                      (return))
-                     (#.+frame-lifta2-right+
-                      ;; arg1 = f
-                      ;; arg2 = a
-                      ;; result = b
-                      (setf result
-                            (call-coalton-function frame-arg1 frame-arg2 result)))
-                     (#.+frame-bind+
-                      ;; arg1 = f
-                      ;; result = a
-                      (setf instruction (the instruction
-                                             (call-coalton-function frame-arg1 result)))
-                      (return)))))))
-      (declare (inline push-frame pop-frame continue-with-result))
-      (loop
-        (ecase (instruction-operation instruction)
-          (#.+op-pure+
-           (setf result (instruction-const1 instruction))
-           (continue-with-result))
-          (#.+op-map+
-           ;; map f cont:
-           ;;   run cont, then apply f
-           (push-frame +frame-map+
-                       (instruction-const1 instruction)
-                       nil)
+               (multiple-value-bind (frame-code frame-arg1 frame-arg2)
+                   (pop-frame)
+                 (ecase frame-code
+                   (#.+frame-map+
+                    ;; arg1 = f
+                    (setf result
+                          (call-coalton-function frame-arg1 result)))
+                   (#.+frame-lifta2-left+
+                    ;; arg1 = f
+                    ;; arg2 = cont2
+                    ;; result = a
+                    ;; Run cont2, but remember f & a
+                    (push-frame +frame-lifta2-right+
+                                frame-arg1
+                                result)
+                    (setf instruction (the instruction frame-arg2))
+                    (return))
+                   (#.+frame-lifta2-right+
+                    ;; arg1 = f
+                    ;; arg2 = a
+                    ;; result = b
+                    (setf result
+                          (call-coalton-function frame-arg1 frame-arg2 result)))
+                   (#.+frame-bind+
+                    ;; arg1 = f
+                    ;; result = a
+                    (setf instruction (the instruction
+                                           (call-coalton-function frame-arg1 result)))
+                    (return)))))))
+    (declare (inline push-frame pop-frame continue-with-result))
+    (loop
+      (ecase (instruction-operation instruction)
+        (#.+op-halt+
+         (continue-with-result))
+        (#.+op-pure+
+         (setf result (instruction-const1 instruction))
+         (continue-with-result))
+        (#.+op-map+
+         ;; map f cont:
+         ;;   run cont, then apply f
+         (push-frame +frame-map+
+                     (instruction-const1 instruction)
+                     nil)
+         (setf instruction
+               (the instruction
+                    (instruction-const2 instruction))))
+        (#.+op-lifta2+
+         ;; lifta2 f cont1 cont2
+         ;;   run cont1,
+         ;;   then run cont2,
+         ;;   then apply f to both results
+         (push-frame +frame-lifta2-left+
+                     (instruction-const1 instruction)
+                     (instruction-const3 instruction))
+         (setf instruction
+               (the instruction
+                    (instruction-const2 instruction))))
+        (#.+op-bind+
+         ;; bind cont f
+         ;;   run cont
+         ;;   then apply f to the result
+         ;;   then run the result
+         (push-frame +frame-bind+
+                     (instruction-const2 instruction)
+                     nil)
+         (setf instruction (the instruction
+                                (instruction-const1 instruction))))
+        (#.+op-callcc+
+         ;; call-cc f:
+         ;;   capture current continuation as invoke-fn
+         ;;   call f with invoke-fn
+         ;;   run the computation returned by f
+         (let* ((continuation (capture-continuation))
+                (invoke-fn (coalton
+                            (fn (value)
+                              (lisp (-> :a) (value)
+                                (make-instruction :operation +op-invoke-cont+
+                                                  :const1 continuation
+                                                  :const2 value))))))
            (setf instruction
                  (the instruction
-                      (instruction-const2 instruction))))
-          (#.+op-lifta2+
-           ;; lifta2 f cont1 cont2
-           ;;   run cont1,
-           ;;   then run cont2,
-           ;;   then apply f to both results
-           (push-frame +frame-lifta2-left+
+                      (call-coalton-function
                        (instruction-const1 instruction)
-                       (instruction-const3 instruction))
-           (setf instruction
-                 (the instruction
-                      (instruction-const2 instruction))))
-          (#.+op-bind+
-           ;; bind cont f
-           ;;   run cont
-           ;;   then apply f to the result
-           ;;   then run the result
-           (push-frame +frame-bind+
-                       (instruction-const2 instruction)
-                       nil)
-           (setf instruction (the instruction
-                                  (instruction-const1 instruction))))
-          (#.+op-callcc+
-           ;; call-cc f:
-           ;;   capture current continuation as invoke-fn
-           ;;   call f with invoke-fn
-           ;;   run the computation returned by f
-           (let* ((continuation (capture-continuation))
-                  (invoke-fn (coalton
-                              (fn (value)
-                                (lisp (-> :a) (value)
-                                  (make-instruction :operation +op-invoke-cont+
-                                                    :const1 continuation
-                                                    :const2 value))))))
-             (setf instruction
-                   (the instruction
-                        (call-coalton-function
-                         (instruction-const1 instruction)
-                         invoke-fn)))))
-          (#.+op-invoke-cont+
-           ;; invoke-continuation cont val
-           (restore-continuation
-            (the continuation (instruction-const1 instruction)))
-           (setf result (instruction-const2 instruction))
-           (continue-with-result))
-          ;; (#.+op-lift+
-           ;; lift ma bind-f:
-           ;;   run cont, then apply f
-          )))))
+                       invoke-fn)))))
+        (#.+op-invoke-cont+
+         ;; invoke-continuation cont val
+         (restore-continuation
+          (the continuation (instruction-const1 instruction)))
+         (setf result (instruction-const2 instruction))
+         (continue-with-result))
+        (#.+op-lift+
+         ;; lift ma
+         ;;   ma is a coalton function (resume -> :m :r)
+         ;;
+         ;; The current VM run stops here. The base monad receives
+         ;; the resume function. If/when it calls resume with an :a
+         ;; value, that starts a new VM run with a copy of the current
+         ;; stack state.
+         (let ((resume-fn
+                 (coalton
+                  (fn (value)
+                    (lisp (-> :mr) (value)
+                      (cont-run (make-instruction :operation +op-halt+)
+                                :frame-codes
+                                (copy-seq frame-codes)
+                                :frame-args1
+                                (copy-seq frame-args1)
+                                :frame-args2
+                                (copy-seq frame-args2)
+                                :frame-ptr
+                                frame-ptr
+                                :result
+                                value))))))
+           (return-from cont-run
+             (call-coalton-function
+              (instruction-const1 instruction)
+              resume-fn))))
+        ))))
