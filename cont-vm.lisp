@@ -6,233 +6,224 @@
   (:export
    #:computation
    #:cont-pure%
-   #:cont-delay%
    #:cont-map%
+   #:cont-lifta2%
    #:cont-bind%
-   #:cont-run!))
+   #:cont-run
+   ))
 (in-package :coalton-cont/vm)
 
 ;; (cl:declaim (cl:optimize (cl:speed 3) (cl:debug 0) (cl:safety 0)))
 (cl:declaim (cl:optimize (cl:speed 0) (cl:debug 3) (cl:safety 3)))
 
-;; -------------------------------- ;;
-;;        Bytecode Definition       ;;
-;; -------------------------------- ;;
-
 (deftype u32 () '(unsigned-byte 32))
 (deftype u24 () '(unsigned-byte 24))
 (deftype op8 () '(unsigned-byte 8))
 
-(declaim (inline instruction% op% arg%))
-(defun instruction% (op arg)
-  (declare (type op8 op)
-           (type u24 arg)
-           (values u32))
-  (logior (the u32 (ash (the u32 op) 24))
-          (the u32 (logand (the u32 arg) #xFFFFFF))))
+;; -------------------------------- ;;
+;;      Instruction Definition      ;;
+;; -------------------------------- ;;
 
-(defun op% (instruction)
-  (declare (type u32 instruction)
-           (values op8))
-  (ldb (byte 8 24) instruction))
+(defconstant +op-pure+        0)
+(defconstant +op-map+         1)
+(defconstant +op-lifta2+      2)
+(defconstant +op-bind+        3)
+(defconstant +op-callcc+      4)
+(defconstant +op-invoke-cont+ 5)
 
-(defun arg% (instruction)
-  (declare (type u32 instruction)
-           (values u24))
-  (logand instruction #xFFFFFF))
+(defstruct instruction
+  (operation (error "operation required") :type u32)
+  const1
+  const2
+  const3)
 
-(defconstant +op-const+ 0)
-(defconstant +op-thunk+ 1)
-(defconstant +op-run+   2)
-(defconstant +op-map+   3)
-(defconstant +op-bind+  4)
-(defconstant +op-halt+  5)
+(declaim (inline instruction-operation instruction-const))
 
-(defun instruction-to-string% (instruction)
-  "Convert an instruction to a human readable format. Mostly used for debugging."
-  (declare (type u32 instruction))
-  (let* ((op-str (ecase (op% instruction)
-                  (0 "op-const")
-                  (1 "op-thunk")
-                  (2 "op-run")
-                  (3 "op-map")
-                  (4 "op-bind")
-                  (5 "op-halt")))
-         (arg (arg% instruction))
+(defun instruction-to-string% (instr)
+  "Convert an operation to a human readable format. Mostly used for debugging."
+  (declare (type instruction instr))
+  (let* ((op-str (ecase (instruction-operation instr)
+                  (0 "op-pure")
+                  (1 "op-map")
+                  (2 "op-lifta2")
+                  (3 "op-bind")
+                  (4 "op-callcc")
+                  (5 "op-invoke-cont")))
+         (arg (instruction-const1 instr))
          (arg-str (if (eql 0 arg)
                       ""
                       (format nil " (~a)" arg))))
     (concatenate 'string op-str arg-str)))
 
-(defstruct computation
-  (instructions (error "instructions required") :type (simple-array u32 (*)))
-  (consts (error "consts required") :type simple-vector))
-
-(declaim (inline computation-code computation-consts))
-
 ;; -------------------------------- ;;
-;;           IO Operations          ;;
+;;          IO Instructions         ;;
 ;; -------------------------------- ;;
-
-(defparameter *code-pure*
-  (let ((v (make-array 2 :element-type 'u32)))
-    (setf (aref v 0) (instruction% +op-const+ 0))
-    (setf (aref v 1) (instruction% +op-halt+ 0))
-    v))
-
-(defparameter *code-delay*
-  (let ((v (make-array 2 :element-type 'u32)))
-    (setf (aref v 0) (instruction% +op-thunk+ 0))
-    (setf (aref v 1) (instruction% +op-halt+ 0))
-    v))
-(type-of *code-delay*)
-(defparameter *code-map*
-  (let ((v (make-array 3 :element-type 'u32)))
-    (setf (aref v 0) (instruction% +op-run+ 0))
-    (setf (aref v 1) (instruction% +op-map+ 1))
-    (setf (aref v 2) (instruction% +op-halt+ 0))
-    v))
-
-(defparameter *code-bind*
-  (let ((v (make-array 2 :element-type 'u32)))
-    (setf (aref v 0) (instruction% +op-run+ 0))
-    (setf (aref v 1) (instruction% +op-bind+ 1))
-    v))
-
-(declaim (inline cont-pure% cont-delay% cont-map% cont-bind%))
 
 (defun cont-pure% (x)
-  (declare (values computation))
-  (make-computation :instructions *code-pure*
-                    :consts (vector x)))
+  (declare (values instruction))
+  (make-instruction :operation +op-pure+
+                    :const1 x))
 
-(defun cont-delay% (thunk)
+(defun cont-map% (thunk cont)
   (declare (type (or function
                      coalton-impl/runtime/function-entry:function-entry)
                  thunk)
-           (values computation))
-  (make-computation :instructions *code-delay*
-                    :consts (vector thunk)))
+           (type instruction cont)
+           (values instruction))
+  (make-instruction :operation +op-map+
+                    :const1 thunk
+                    :const2 cont))
 
-(defun cont-map% (f io)
+(defun cont-lifta2% (thunk cont1 cont2)
   (declare (type (or function
                      coalton-impl/runtime/function-entry:function-entry)
-                 f)
-           (type computation io)
-           (values computation))
-  (make-computation :instructions *code-map*
-                    :consts (vector io f)))
+                 thunk)
+           (type instruction cont1)
+           (type instruction cont2)
+           (values instruction))
+  (make-instruction :operation +op-lifta2+
+                    :const1 thunk
+                    :const2 cont1
+                    :const3 cont2))
 
-(defun cont-bind% (io k)
-  (declare (type computation io)
+(defun cont-bind% (cont thunk)
+  (declare (type instruction cont)
            (type (or function
                      coalton-impl/runtime/function-entry:function-entry)
-                 k)
-           (values computation))
-  (make-computation :instructions *code-bind*
-                    :consts (vector io k)))
+                 thunk)
+           (values instruction))
+  (make-instruction :operation +op-bind+
+                    :const1 cont
+                    :const2 thunk))
         
+(declaim (inline cont-pure% cont-map% cont-lifta2% cont-bind%))
+
+;; -------------------------------- ;;
+;;         Frame Definition         ;;
+;; -------------------------------- ;;
+
+(defconstant +frame-map+          0)
+(defconstant +frame-lifta2-left+  1)
+(defconstant +frame-lifta2-right+ 2)
+(defconstant +frame-bind+         3)
+
 ;; -------------------------------- ;;
 ;;             IO Runner            ;;
 ;; -------------------------------- ;;
 
 (declaim (inline ensure-stack-capacity%))
 
-(defun ensure-stack-capacity% (instrss constss pcs top)
-  "Grows stacks if needed. The runner keeps and reuses them across nested RUNs within
+(defun ensure-stack-capacity% (frame-codes frame-args1 frame-args2 frame-ptr)
+  "Grows frame stacks if needed. The runner keeps and reuses them across nested RUNs within
 a single top-level run."
-  (declare (type simple-vector instrss constss)
-           (type (simple-array fixnum (*)) pcs)
-           (type fixnum top)
-           (values simple-vector simple-vector (simple-array fixnum (*))))
-  (let ((old-length (length instrss)))
-    (if (< top old-length)
-        (values instrss constss pcs)
-        (let* ((new-length (the fixnum (max 16 (* 2 old-length))))
-               (new-instrss (make-array new-length))
-               (new-constss (make-array new-length))
-               (new-pcs    (make-array new-length :element-type 'fixnum)))
-          (replace new-instrss instrss)
-          (replace new-constss constss)
-          (replace new-pcs pcs)
-          (values new-instrss new-constss new-pcs)))))
+  (declare (type (simple-array u32) frame-codes)
+           (type simple-array frame-args1 frame-args2)
+           (type fixnum frame-ptr)
+           (values (simple-array u32) simple-array simple-array))
+  (let ((old-length (length frame-codes)))
+    (if (< frame-ptr old-length)
+        (values frame-codes frame-args1 frame-args2)
+        (let* ((new-length (the fixnum (* 2 old-length)))
+               (new-frame-codes (make-array new-length :element-type 'u32))
+               (new-frame-args1  (make-array new-length))
+               (new-frame-args2  (make-array new-length)))
+          (replace new-frame-codes frame-codes)
+          (replace new-frame-args1 frame-args1)
+          (replace new-frame-args2 frame-args2)
+          (values new-frame-codes new-frame-args1 new-frame-args2)))))
 
-(defun cont-run! (io)
-  (declare (type computation io))
-  (let* ((instrs (computation-instructions io))
-         (consts (computation-consts io))
-         (stack-ptr 0)
-         (result nil)
-         ;; Continuation stacks for nested RUNs
-         (instrs-stack (make-array 32))
-         (consts-stack (make-array 32))
-         (return-pc-stack (make-array 32 :element-type 'fixnum))
-         (top 0))
-    (declare (type fixnum stack-ptr top))
-    (labels ((push-cont (next-stack-ptr next-instrs next-consts)
-               (multiple-value-setq (instrs-stack consts-stack return-pc-stack)
-                 (ensure-stack-capacity% instrs-stack consts-stack return-pc-stack
-                                         top))
-               (setf (svref instrs-stack top) next-instrs)
-               (setf (svref consts-stack top) next-consts)
-               (setf (aref return-pc-stack top) next-stack-ptr)
-               (incf top))
-             (pop-cont ()
-               (decf top)
-               (values (aref return-pc-stack top)
-                       (svref instrs-stack top)
-                       (svref consts-stack top))))
-      (declare (inline push-cont pop-cont))
+(defun cont-run (cont)
+  (declare (type instruction cont))
+  (let (;; Deferred frames stack
+        (frame-codes (make-array 8 :element-type 'u32))
+        (frame-args1 (make-array 8))
+        (frame-args2 (make-array 8))
+        (frame-ptr 0)
+        ;; Instruction & Result registers
+        (instruction cont)
+        (result nil))
+    (declare (type fixnum frame-ptr)
+             (type instruction instruction))
+    (labels ((push-frame (next-frame-code next-frame-arg1 next-frame-arg2)
+               (multiple-value-setq (frame-codes frame-args1 frame-args2)
+                 (ensure-stack-capacity% frame-codes frame-args1 frame-args2
+                                         frame-ptr))
+               (setf (aref frame-codes frame-ptr) next-frame-code)
+               (setf (svref frame-args1 frame-ptr) next-frame-arg1)
+               (setf (svref frame-args2 frame-ptr) next-frame-arg2)
+               (incf frame-ptr))
+             (pop-frame ()
+               (decf frame-ptr)
+               (values (aref frame-codes frame-ptr)
+                       (svref frame-args1 frame-ptr)
+                       (svref frame-args2 frame-ptr)))
+             (continue-with-result ()
+               (loop
+                 (when (zerop frame-ptr)
+                   (return-from cont-run result))
+
+                 (multiple-value-bind (frame-code frame-arg1 frame-arg2)
+                     (pop-frame)
+                   (ecase frame-code
+                     (#.+frame-map+
+                      ;; arg1 = f
+                      (setf result
+                            (call-coalton-function frame-arg1 result)))
+                     (#.+frame-lifta2-left+
+                      ;; arg1 = f
+                      ;; arg2 = cont2
+                      ;; result = a
+                      ;; Run cont2, but remember f & a
+                      (push-frame +frame-lifta2-right+
+                                  frame-arg1
+                                  result)
+                      (setf instruction (the instruction frame-arg2))
+                      (return))
+                     (#.+frame-lifta2-right+
+                      ;; arg1 = f
+                      ;; arg2 = a
+                      ;; result = b
+                      (setf result
+                            (call-coalton-function frame-arg1 frame-arg2 result)))
+                     (#.+frame-bind+
+                      ;; arg1 = f
+                      ;; result = a
+                      (setf instruction (the instruction
+                                             (call-coalton-function frame-arg1 result)))
+                      (return)))))))
+      (declare (inline push-frame pop-frame continue-with-result))
       (loop
-        (let* ((inst (aref instrs stack-ptr))
-               (op   (op% inst))
-               (arg  (arg% inst)))
-          (declare (type u32 inst)
-                   (type op8 op)
-                   (type u24 arg))
-
-          #+debug
-          (progn
-            (format t "Inst:~T~a~%" (instruction-to-string% inst))
-            (format t "Op:~T~a~%" op)
-            (format t "Arg:~T~a~%" arg)
-            )
-          
-          (case op
-            (#.+op-const+
-             (setf result (svref consts arg))
-             (incf stack-ptr))
-            (#.+op-thunk+
-             (setf result (call-coalton-function (the (or function
-                                                            coalton-impl/runtime/function-entry:function-entry)
-                                                        (svref consts arg))))
-             (incf stack-ptr))
-            (#.+op-run+
-             ;; Enter nested IO, but resume after this instruction
-             (let ((sub (the computation (svref consts arg))))
-               (push-cont (the fixnum (1+ stack-ptr)) instrs consts)
-               (setf instrs (computation-instructions sub)
-                     consts (computation-consts sub)
-                     stack-ptr 0)))
-            (#.+op-map+
-             (setf result (call-coalton-function (the (or function
-                                                            coalton-impl/runtime/function-entry:function-entry)
-                                                        (svref consts arg))
-                                                   result))
-             (incf stack-ptr))
-            (#.+op-bind+
-             ;; Tail-enter the next IO produced by k(result)
-             (let* ((k (the (or function
-                                coalton-impl/runtime/function-entry:function-entry)
-                            (svref consts arg)))
-                     (next (the computation (call-coalton-function k result))))
-               (setf instrs (computation-instructions next)
-                     consts (computation-consts next)
-                     stack-ptr 0)))
-            (#.+op-halt+
-             (if (zerop top)
-                 (return result)
-                 (multiple-value-setq (stack-ptr instrs consts)
-                   (pop-cont))))
-            (t
-             (error "Unknown opcode ~D" op))))))))
+        (ecase (instruction-operation instruction)
+          (#.+op-pure+
+           (setf result (instruction-const1 instruction))
+           (continue-with-result))
+          (#.+op-map+
+           ;; map f cont:
+           ;;   run cont, then apply f
+           (push-frame +frame-map+
+                       (instruction-const1 instruction)
+                       nil)
+           (setf instruction
+                 (the instruction
+                      (instruction-const2 instruction))))
+          (#.+op-lifta2+
+           ;; lifta2 f cont1 cont2
+           ;;   run cont1,
+           ;;   then run cont2,
+           ;;   then apply f to both results
+           (push-frame +frame-lifta2-left+
+                       (instruction-const1 instruction)
+                       (instruction-const3 instruction))
+           (setf instruction
+                 (the instruction
+                      (instruction-const2 instruction))))
+          (#.+op-bind+
+           ;; bind cont f
+           ;;   run cont
+           ;;   then apply f to the result
+           ;;   then run the result
+           (push-frame +frame-bind+
+                       (instruction-const2 instruction)
+                       nil)
+           (setf instruction (the instruction
+                                  (instruction-const1 instruction)))))))))

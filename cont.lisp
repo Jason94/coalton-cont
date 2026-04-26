@@ -23,7 +23,7 @@
   (declare run-cont (Cont :a -> :a))
   (define (run-cont cont)
     (lisp (-> :a) (cont)
-      (cont-run! cont)))
+      (cont-run cont)))
 
   (define-instance (Functor Cont)
     (inline)
@@ -42,18 +42,10 @@
     (define (pure x)
       (lisp (-> Cont :a) (x)
         (cont-pure% x)))
-    ;; TODO: This could be optimized by adding an opcode for liftA2/<*>
     (inline)
     (define (liftA2 fa->b->c cont-a cont-b)
-      (flatmap-cont
-       cont-a
-       (fn (a)
-         (flatmap-cont
-          cont-b
-          (fn (b)
-            (let value = (fa->b->c a b))
-            (lisp (-> Cont :b) (value)
-              (cont-pure% value))))))))
+      (lisp (-> Cont :a) (fa->b->c cont-a cont-b)
+        (cont-lifta2% fa->b->c cont-a cont-b))))
 
   (define-instance (Monad Cont)
     (inline)
