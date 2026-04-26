@@ -21,42 +21,42 @@
 
   (inline)
   (declare run-cont (Cont :a -> :a))
-  (define (run-cont io)
-    (lisp :a (io)
-      (cont-run! io)))
+  (define (run-cont cont)
+    (lisp (-> :a) (cont)
+      (cont-run! cont)))
 
-  (define-instance (Functor IO)
+  (define-instance (Functor Cont)
     (inline)
-    (define (map f io)
-      (lisp (IO :b) (f io)
-        (cont-map% f io))))
+    (define (map f cont)
+      (lisp (-> Cont :b) (f cont)
+        (cont-map% f cont))))
 
   (inline)
-  (declare flatmap-io (IO :a -> (:a -> IO :b) -> IO :b))
-  (define (flatmap-io io k)
-    (lisp (IO :b) (io k)
-      (cont-bind% io k)))
+  (declare flatmap-cont (Cont :a * (:a -> Cont :b) -> Cont :b))
+  (define (flatmap-cont cont k)
+    (lisp (-> Cont :b) (cont k)
+      (cont-bind% cont k)))
 
-  (define-instance (Applicative IO)
+  (define-instance (Applicative Cont)
     (inline)
     (define (pure x)
-      (lisp (IO :a) (x)
+      (lisp (-> Cont :a) (x)
         (cont-pure% x)))
     ;; TODO: This could be optimized by adding an opcode for liftA2/<*>
     (inline)
     (define (liftA2 fa->b->c cont-a cont-b)
-      (flatmap-io
+      (flatmap-cont
        cont-a
        (fn (a)
-         (flatmap-io
+         (flatmap-cont
           cont-b
           (fn (b)
             (let value = (fa->b->c a b))
-            (lisp (IO :b) (value)
+            (lisp (-> Cont :b) (value)
               (cont-pure% value))))))))
 
-  (define-instance (Monad IO)
+  (define-instance (Monad Cont)
     (inline)
-    (define (>>= io k)
-      (flatmap-io io k)))
+    (define (>>= cont k)
+      (flatmap-cont cont k)))
   )
