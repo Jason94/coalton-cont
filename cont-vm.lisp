@@ -4,7 +4,7 @@
   (:import-from #:coalton
    #:call-coalton-function)
   (:export
-   #:cont-bytecode
+   #:computation
    #:cont-pure%
    #:cont-delay%
    #:cont-map%
@@ -64,11 +64,11 @@
                       (format nil " (~a)" arg))))
     (concatenate 'string op-str arg-str)))
 
-(defstruct cont-bytecode
+(defstruct computation
   (instructions (error "instructions required") :type (simple-array u32 (*)))
   (consts (error "consts required") :type simple-vector))
 
-(declaim (inline cont-bytecode-code cont-bytecode-consts))
+(declaim (inline computation-code computation-consts))
 
 ;; -------------------------------- ;;
 ;;           IO Operations          ;;
@@ -102,34 +102,34 @@
 (declaim (inline cont-pure% cont-delay% cont-map% cont-bind%))
 
 (defun cont-pure% (x)
-  (declare (values cont-bytecode))
-  (make-cont-bytecode :instructions *code-pure*
+  (declare (values computation))
+  (make-computation :instructions *code-pure*
                     :consts (vector x)))
 
 (defun cont-delay% (thunk)
   (declare (type (or function
                      coalton-impl/runtime/function-entry:function-entry)
                  thunk)
-           (values cont-bytecode))
-  (make-cont-bytecode :instructions *code-delay*
+           (values computation))
+  (make-computation :instructions *code-delay*
                     :consts (vector thunk)))
 
 (defun cont-map% (f io)
   (declare (type (or function
                      coalton-impl/runtime/function-entry:function-entry)
                  f)
-           (type cont-bytecode io)
-           (values cont-bytecode))
-  (make-cont-bytecode :instructions *code-map*
+           (type computation io)
+           (values computation))
+  (make-computation :instructions *code-map*
                     :consts (vector io f)))
 
 (defun cont-bind% (io k)
-  (declare (type cont-bytecode io)
+  (declare (type computation io)
            (type (or function
                      coalton-impl/runtime/function-entry:function-entry)
                  k)
-           (values cont-bytecode))
-  (make-cont-bytecode :instructions *code-bind*
+           (values computation))
+  (make-computation :instructions *code-bind*
                     :consts (vector io k)))
         
 ;; -------------------------------- ;;
@@ -158,28 +158,28 @@ a single top-level run."
           (values new-instrss new-constss new-pcs)))))
 
 (defun cont-run! (io)
-  (declare (type cont-bytecode io))
-  (let* ((instrs (cont-bytecode-instructions io))
-         (consts (cont-bytecode-consts io))
+  (declare (type computation io))
+  (let* ((instrs (computation-instructions io))
+         (consts (computation-consts io))
          (stack-ptr 0)
-         (register nil)
+         (result nil)
          ;; Continuation stacks for nested RUNs
          (instrs-stack (make-array 32))
          (consts-stack (make-array 32))
-         (stack-ptr-stack (make-array 32 :element-type 'fixnum))
+         (return-pc-stack (make-array 32 :element-type 'fixnum))
          (top 0))
     (declare (type fixnum stack-ptr top))
     (labels ((push-cont (next-stack-ptr next-instrs next-consts)
-               (multiple-value-setq (instrs-stack consts-stack stack-ptr-stack)
-                 (ensure-stack-capacity% instrs-stack consts-stack stack-ptr-stack
+               (multiple-value-setq (instrs-stack consts-stack return-pc-stack)
+                 (ensure-stack-capacity% instrs-stack consts-stack return-pc-stack
                                          top))
                (setf (svref instrs-stack top) next-instrs)
                (setf (svref consts-stack top) next-consts)
-               (setf (aref stack-ptr-stack top) next-stack-ptr)
+               (setf (aref return-pc-stack top) next-stack-ptr)
                (incf top))
              (pop-cont ()
                (decf top)
-               (values (aref stack-ptr-stack top)
+               (values (aref return-pc-stack top)
                        (svref instrs-stack top)
                        (svref consts-stack top))))
       (declare (inline push-cont pop-cont))
@@ -192,38 +192,38 @@ a single top-level run."
                    (type u24 arg))
           (case op
             (#.+op-const+
-             (setf register (svref consts arg))
+             (setf result (svref consts arg))
              (incf stack-ptr))
             (#.+op-thunk+
-             (setf register (call-coalton-function (the (or function
+             (setf result (call-coalton-function (the (or function
                                                             coalton-impl/runtime/function-entry:function-entry)
                                                         (svref consts arg))))
              (incf stack-ptr))
             (#.+op-run+
              ;; Enter nested IO, but resume after this instruction
-             (let ((sub (the cont-bytecode (svref consts arg))))
+             (let ((sub (the computation (svref consts arg))))
                (push-cont (the fixnum (1+ stack-ptr)) instrs consts)
-               (setf instrs (cont-bytecode-instructions sub)
-                     consts (cont-bytecode-consts sub)
+               (setf instrs (computation-instructions sub)
+                     consts (computation-consts sub)
                      stack-ptr 0)))
             (#.+op-map+
-             (setf register (call-coalton-function (the (or function
+             (setf result (call-coalton-function (the (or function
                                                             coalton-impl/runtime/function-entry:function-entry)
                                                         (svref consts arg))
-                                                   register))
+                                                   result))
              (incf stack-ptr))
             (#.+op-bind+
-             ;; Tail-enter the next IO produced by k(register)
+             ;; Tail-enter the next IO produced by k(result)
              (let* ((k (the (or function
                                 coalton-impl/runtime/function-entry:function-entry)
                             (svref consts arg)))
-                     (next (the cont-bytecode (call-coalton-function k register))))
-               (setf instrs (cont-bytecode-instructions next)
-                     consts (cont-bytecode-consts next)
+                     (next (the computation (call-coalton-function k result))))
+               (setf instrs (computation-instructions next)
+                     consts (computation-consts next)
                      stack-ptr 0)))
             (#.+op-halt+
              (if (zerop top)
-                 (return register)
+                 (return result)
                  (multiple-value-setq (stack-ptr instrs consts)
                    (pop-cont))))
             (t
