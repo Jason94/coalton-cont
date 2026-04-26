@@ -6,6 +6,7 @@
    #:coalton-cont/vm)
   (:export
    #:Cont
+   #:call-cc
    #:run-cont))
 (in-package :coalton-cont)
 
@@ -36,6 +37,9 @@
   (define (flatmap-cont cont k)
     (lisp (-> Cont :b) (cont k)
       (cont-bind% cont k)))
+
+  ;; (inline)
+  ;; (declare call-cc (((:a -> Cont :b) -> Cont :a) -> Cont :a))
 
   (define-instance (Applicative Cont)
     (inline)

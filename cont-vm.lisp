@@ -9,6 +9,7 @@
    #:cont-map%
    #:cont-lifta2%
    #:cont-bind%
+   #:cont-callcc%
    #:cont-run
    ))
 (in-package :coalton-cont/vm)
@@ -56,8 +57,14 @@
     (concatenate 'string op-str arg-str)))
 
 ;; -------------------------------- ;;
-;;          IO Instructions         ;;
+;;         Cont Instructions        ;;
 ;; -------------------------------- ;;
+
+(defstruct continuation
+  (frame-codes (error "frame-codes required") :type (simple-array u32 (*)))
+  (frame-args1 (error "frame-args1 required") :type simple-vector)
+  (frame-args2 (error "frame-args2 required") :type simple-vector)
+  (frame-ptr 0 :type fixnum))
 
 (defun cont-pure% (x)
   (declare (values instruction))
@@ -95,8 +102,16 @@
   (make-instruction :operation +op-bind+
                     :const1 cont
                     :const2 thunk))
+
+(defun cont-callcc% (thunk)
+  (declare (type (or function
+                     coalton-impl/runtime/function-entry:function-entry)
+                 thunk)
+           (values instruction))
+  (make-instruction :operation +op-callcc+
+                    :const1 thunk))
         
-(declaim (inline cont-pure% cont-map% cont-lifta2% cont-bind%))
+(declaim (inline cont-pure% cont-map% cont-lifta2% cont-bind% cont-callcc%))
 
 ;; -------------------------------- ;;
 ;;         Frame Definition         ;;
@@ -157,6 +172,41 @@ a single top-level run."
                (values (aref frame-codes frame-ptr)
                        (svref frame-args1 frame-ptr)
                        (svref frame-args2 frame-ptr)))
+             (capture-continuation ()
+               (let* ((size (max 8 frame-ptr))
+                      (new-frame-codes (make-array size :element-type 'u32))
+                      (new-frame-args1 (make-array size))
+                      (new-frame-args2 (make-array size)))
+                 (replace new-frame-codes frame-codes :end2 frame-ptr)
+                 (replace new-frame-args1 frame-args1 :end2 frame-ptr)
+                 (replace new-frame-args2 frame-args2 :end2 frame-ptr)
+                 (make-continuation
+                  :frame-codes new-frame-codes
+                  :frame-args1 new-frame-args1
+                  :frame-args2 new-frame-args2
+                  :frame-ptr frame-ptr)))
+             (restore-continuation (k)
+               (declare (type continuation k))
+               ;; Copy on restore so the captured continuation is multi-shot.
+               ;; Calling the same continuation twice does not mutate the saved copy.
+               (let* ((saved-ptr (continuation-frame-ptr k))
+                      (size (max 8 saved-ptr))
+                      (new-frame-codes (make-array size :element-type 'u32))
+                      (new-frame-args1 (make-array size))
+                      (new-frame-args2 (make-array size)))
+                 (replace new-frame-codes
+                          (continuation-frame-codes k)
+                          :end2 saved-ptr)
+                 (replace new-frame-args1
+                          (continuation-frame-args1 k)
+                          :end2 saved-ptr)
+                 (replace new-frame-args2
+                          (continuation-frame-args2 k)
+                          :end2 saved-ptr)
+                 (setf frame-codes new-frame-codes
+                       frame-args1 new-frame-args1
+                       frame-args2 new-frame-args2
+                       frame-ptr saved-ptr)))
              (continue-with-result ()
                (loop
                  (when (zerop frame-ptr)
@@ -226,4 +276,26 @@ a single top-level run."
                        (instruction-const2 instruction)
                        nil)
            (setf instruction (the instruction
-                                  (instruction-const1 instruction)))))))))
+                                  (instruction-const1 instruction))))
+          (#.+op-callcc+
+           ;; call-cc f:
+           ;;   capture current continuation as invoke-fn
+           ;;   call f with invoke-fn
+           ;;   run the computation returned by f
+           (let* ((continuation (capture-continuation))
+                  (invoke-fn (lambda (value)
+                               (make-instruction :operation +op-invoke-cont+
+                                                 :const1 continuation
+                                                 :const2 value))))
+             (setf instruction
+                   (the instruction
+                        (call-coalton-function
+                         (instruction-const1 instruction)
+                         invoke-fn)))))
+          (#.+op-invoke-cont+
+           ;; invoke-continuation cont val
+           (restore-continuation
+            (the continuation (instruction-const1 instruction)))
+           (setf result (instruction-const2 instruction))
+           (continue-with-result))
+          )))))
