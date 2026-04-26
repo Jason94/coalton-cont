@@ -2,9 +2,12 @@
 (defpackage :coalton-cont/vm
   (:use :cl)
   (:import-from #:coalton
+   #:coalton
+   #:lisp
+   #:fn
    #:call-coalton-function)
   (:export
-   #:computation
+   #:instruction
    #:cont-pure%
    #:cont-map%
    #:cont-lifta2%
@@ -283,10 +286,12 @@ a single top-level run."
            ;;   call f with invoke-fn
            ;;   run the computation returned by f
            (let* ((continuation (capture-continuation))
-                  (invoke-fn (lambda (value)
-                               (make-instruction :operation +op-invoke-cont+
-                                                 :const1 continuation
-                                                 :const2 value))))
+                  (invoke-fn (coalton
+                              (fn (value)
+                                (lisp (-> :a) (value)
+                                  (make-instruction :operation +op-invoke-cont+
+                                                    :const1 continuation
+                                                    :const2 value))))))
              (setf instruction
                    (the instruction
                         (call-coalton-function

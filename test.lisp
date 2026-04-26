@@ -12,9 +12,12 @@
 (named-readtables:in-readtable coalton:coalton)
 
 (coalton
- (run-cont
+ (eval-cont
   (do
    (pure 10)
    (a <- (pure 100))
    (b <- (pure 10))
+   (call-cc (fn (k)
+              (pure -100)))
+              ;; (k 1000)))
    (pure (+ a b)))))
