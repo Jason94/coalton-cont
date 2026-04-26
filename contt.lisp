@@ -3,6 +3,7 @@
   (:use
    #:coalton
    #:coalton-prelude
+   #:coalton/types
    #:coalton-cont/vm)
   (:export
    #:Cont
@@ -34,8 +35,15 @@
   (inline)
   (declare eval-contT (Applicative :m => ContT :a :m :a -> :m :a))
   (define (eval-contT cont)
-    (lisp (-> :a) (cont)
-      (cont-run cont :final-cont pure)))
+    (let result-proxy = Proxy)
+    (let f = (fn (val)
+               (as-proxy-of
+                (pure val)
+                result-proxy)))
+    (as-proxy-of
+     (lisp (-> :m :a) (cont f)
+       (cont-run cont :final-cont f))
+     result-proxy))
 
   (define-instance (Functor (ContT :r :m))
     (inline)
