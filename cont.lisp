@@ -31,7 +31,8 @@
   (inline)
   (declare eval-cont (Cont :a :a -> :a))
   (define (eval-cont cont)
-    (run-cont cont id))
+    (lisp (-> :a) (cont)
+      (cont-run cont)))
 
   (define-instance (Functor (Cont :r))
     (inline)
