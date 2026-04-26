@@ -190,6 +190,14 @@ a single top-level run."
           (declare (type u32 inst)
                    (type op8 op)
                    (type u24 arg))
+
+          #+debug
+          (progn
+            (format t "Inst:~T~a~%" (instruction-to-string% inst))
+            (format t "Op:~T~a~%" op)
+            (format t "Arg:~T~a~%" arg)
+            )
+          
           (case op
             (#.+op-const+
              (setf result (svref consts arg))
