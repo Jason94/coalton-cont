@@ -13,6 +13,7 @@
    #:cont-lifta2%
    #:cont-bind%
    #:cont-callcc%
+   #:cont-lift%
    #:cont-run
    ))
 (in-package :coalton-cont/vm)
@@ -34,6 +35,7 @@
 (defconstant +op-bind+        3)
 (defconstant +op-callcc+      4)
 (defconstant +op-invoke-cont+ 5)
+(defconstant +op-lift+        6)
 
 (defstruct instruction
   (operation (error "operation required") :type u32)
@@ -42,22 +44,6 @@
   const3)
 
 (declaim (inline instruction-operation instruction-const))
-
-(defun instruction-to-string% (instr)
-  "Convert an operation to a human readable format. Mostly used for debugging."
-  (declare (type instruction instr))
-  (let* ((op-str (ecase (instruction-operation instr)
-                  (0 "op-pure")
-                  (1 "op-map")
-                  (2 "op-lifta2")
-                  (3 "op-bind")
-                  (4 "op-callcc")
-                  (5 "op-invoke-cont")))
-         (arg (instruction-const1 instr))
-         (arg-str (if (eql 0 arg)
-                      ""
-                      (format nil " (~a)" arg))))
-    (concatenate 'string op-str arg-str)))
 
 ;; -------------------------------- ;;
 ;;         Cont Instructions        ;;
@@ -113,8 +99,16 @@
            (values instruction))
   (make-instruction :operation +op-callcc+
                     :const1 thunk))
+
+(defun cont-lift% (ma-bind->cont)
+  (declare (type (or function
+                     coalton-impl/runtime/function-entry:function-entry)
+                 ma-bind->cont)
+           (values instruction))
+  (make-instruction :operation +op-lift+
+                    :const1 ma-bind->cont))
         
-(declaim (inline cont-pure% cont-map% cont-lifta2% cont-bind% cont-callcc%))
+(declaim (inline cont-pure% cont-map% cont-lifta2% cont-bind% cont-callcc% cont-lift%))
 
 ;; -------------------------------- ;;
 ;;         Frame Definition         ;;
@@ -303,4 +297,7 @@ a single top-level run."
             (the continuation (instruction-const1 instruction)))
            (setf result (instruction-const2 instruction))
            (continue-with-result))
+          ;; (#.+op-lift+
+           ;; lift ma bind-f:
+           ;;   run cont, then apply f
           )))))
